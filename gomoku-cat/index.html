@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>五子棋大挑战</title>
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="version" content="1.1.0"><meta name="viewport" content="width=device-width,initial-scale=1"><title>五子棋大挑战</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#fff7e2;background:radial-gradient(ellipse at 50% 80%,#ca91cf,transparent 58%),linear-gradient(#19194c,#484393 59%,#9c7bc8);font: bold 16px "Microsoft YaHei",sans-serif;min-height:100svh;display:grid;place-items:center;overflow-x:hidden}
 #sky{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
@@ -118,7 +118,66 @@ else sum+=open*k*k*11
 }
 return sum+(threes+fours>=2?45000:0)}
 function best(fn){let m=-Infinity,j=-1;for(let i of ids)if(!a[i]){let s=fn(i);if(s>m){m=s;j=i}}return j}
-function choose(){return best(i=>power(i,2)*1.12+power(i,1)+Math.random()*16-Math.hypot(X(i)-7,Y(i)-7))}
+// Every five-cell segment, including diagonals and broken lines.
+const segments=[]
+for(const i of ids) for(const [dx,dy] of dirs){
+  if(xy(X(i)+4*dx,Y(i)+4*dy)>=0)
+    segments.push([0,1,2,3,4].map(n=>xy(X(i)+n*dx,Y(i)+n*dy)))
+}
+// A pair of vacancies in an uncontested three gives two possible extensions.
+// Keep the actual empty points so overlapping lines do not count twice.
+function threats(b){
+  const wins=[null,new Set(),new Set()],pairs=[null,new Map(),new Map()],weight=new Map()
+  for(const line of segments){
+    let color=0,p=-1,q=-1
+    for(const j of line){
+      if(!b[j]){if(p<0)p=j;else if(q<0)q=j;else{color=0;break}}
+      else if(color&&b[j]!=color){color=0;break}
+      else color=b[j]
+    }
+    if(!color||p<0)continue
+    if(q<0)wins[color].add(p)
+    else for(const [u,v] of [[p,q],[q,p]]){
+      if(!pairs[color].has(u))pairs[color].set(u,new Set())
+      pairs[color].get(u).add(v)
+    }
+    if(color==1)for(const j of line)if(b[j]==1)weight.set(j,(weight.get(j)||0)+(q<0?8:1))
+  }
+  return {wins,pairs,weight}
+}
+// White to play. Prove a black win within two more black moves against
+// every legal white reply, including counterattacks that force a block.
+function analyse(b){
+  const {wins,pairs,weight}=threats(b),safe=[]
+  if(wins[2].size)return {forced:false,safe:[...wins[2]],weight}
+  if(wins[1].size>=2)return {forced:true,safe,weight}
+  const forks=[...pairs[1]].filter(([,ends])=>ends.size>=2)
+  for(const w of wins[1].size?wins[1]:ids){
+    if(b[w])continue
+    const counter=pairs[2].get(w)
+    const loses=forks.some(([m,ends])=>m!==w &&
+      ends.size-Number(ends.has(w))>=2 &&
+      (!counter||(counter.size===1&&counter.has(m))))
+    if(!loses)safe.push(w)
+  }
+  return {forced:safe.length===0&&b.includes(0),safe,weight}
+}
+function keyStone(b,plan,lastMove){
+  let target=lastMove,top=-Infinity
+  for(const [p,weight] of plan.weight){
+    const copy=b.slice();copy[p]=0
+    const after=analyse(copy)
+    const score=(after.forced?0:1000000)+after.safe.length*100+weight+(p===lastMove?.1:0)
+    if(score>top){target=p;top=score}
+  }
+  return target
+}
+function choose(){
+  const {safe}=analyse(a),allowed=new Set(safe)
+  return best(i=>safe.length&&!allowed.has(i)?-Infinity:
+    power(i,2)*1.12+power(i,1)+Math.random()*16-Math.hypot(X(i)-7,Y(i)-7))
+}
+
 function group(b,i){let stones=new Set([i]),lib=new Set(),edge=new Set()
 for(let p of stones)for(let j of adj[p])if(b[p]==b[j])stones.add(j);else if(!b[j])lib.add(j);else edge.add(b[j])
 return {stones,lib,edge}}
@@ -158,16 +217,18 @@ if(over||busy||dlg.open||i>=0&&a[i]||i<0&&!go)return
 if(go&&i>=0&&!playGo(i,1)){say('这里不能下哦～');return}
 if(!audio&&window.AudioContext)audio=new AudioContext()
 busy=true;motion=null;face='front';talk.hidden=true;hover=-1
-hist.push({a:a.slice(),ko,last,kicked,go,passes})
+hist.push({a:a.slice(),ko,last,go,passes})
 try{
 state.textContent='星喵的回合'
 if(i<0){ko='';if(++passes>=2)return finish(score())}
 else{place(i,1)
 if(!go){
-let l=lines(i,1),four=l.some(q=>q.k==4)
-if(l.some(q=>q.k>=5))return finish('你赢啦！')
-if(!kicked&&four){kicked=true;await kick(i)}
-else if(kicked&&(four||l.filter(q=>q.three).length>=2))await change()
+if(lines(i,1).some(q=>q.k>=5))return finish('你赢啦！')
+const plan=analyse(a)
+if(plan.forced){
+  if(kicked)await change()
+  else {kicked=true;await kick(keyStone(a,plan,i))}
+}
 }}
 if(!go&&!a.includes(0))return finish('平局啦')
 let j=go?goChoice():choose()
@@ -194,7 +255,7 @@ $('give').onclick=()=>{if(!over)ask('这么快就被我可爱到投降啦？\n�
 $('undo').onclick=()=>{
 if(!hist.length){say('还没下就后悔啦？');return}
 ask(pick(['刚才那步是爪子滑了嘛？','小小棋盘，怎么还有时光机呀？'])+'\n确定悔棋，撤回上一轮吗？',()=>{
-let h=hist.pop();a=h.a;last=h.last;kicked=h.kicked;go=h.go;passes=h.passes;ko=h.ko;over='';label();say('好啦，这次可要想清楚哦！')})}
+let h=hist.pop();a=h.a;last=h.last;go=h.go;passes=h.passes;ko=h.ko;over='';label();say('好啦，这次可要想清楚哦！')})}
 start();requestAnimationFrame(animate)
 </script><!--
 # 星空猫娘素材授权
